@@ -102,3 +102,7 @@ The prediction CLI validates top-k before model access (usage status 2) and repo
 Checkpoint validation also checks the loaded destination tensors: finite float64 values that overflow float32 model parameters are rejected before inference.
 
 `python evaluate.py --model model.pth --json` reports per-digit support, predicted count, precision and recall (ratios), plus balanced accuracy as a percentage over classes with nonzero support. Undefined precision/recall are JSON null. Evaluation without a supplied loader retains the existing MNIST download behavior.
+
+Digit evaluation now reports per-class F1 plus macro and support-weighted F1 as ratios. Macro/weighted summaries include classes with observed support; a class with no true or predicted samples has null F1, while a predicted-only class has F1 zero. Existing balanced accuracy remains a percentage.
+
+`evaluate.py --max-samples N` evaluates the first N samples in loader order (1..1,000,000), slices the final batch before model inference and stops requesting further batches. JSON adds `sample_limit` and `limit_reached`; reaching the limit does not assert the loader had additional samples. Default evaluation still covers the complete loader. A default MNIST loader may still download its dataset; the cap bounds evaluated samples, not downloaded bytes.
