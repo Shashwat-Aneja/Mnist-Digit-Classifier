@@ -13,7 +13,9 @@ def validate_evaluation_batch(images, labels):
     return labels.to(torch.int64)
 
 
-def evaluate_model(model_path="model.pth", test_loader=None, print_report=True):
+def evaluate_model(model_path="model.pth", test_loader=None, print_report=True, max_samples=None):
+    if max_samples is not None and (isinstance(max_samples, bool) or not isinstance(max_samples, int) or not 1 <= max_samples <= 1_000_000):
+        raise ValueError("max_samples must be an integer from 1 to 1000000")
     model = load_model(model_path)
     if test_loader is None:
         transform = transforms.Compose([transforms.ToTensor()])
@@ -28,6 +30,9 @@ def evaluate_model(model_path="model.pth", test_loader=None, print_report=True):
     with torch.no_grad():
         for images, labels in test_loader:
             labels = validate_evaluation_batch(images, labels)
+            if max_samples is not None:
+                remaining = max_samples - total
+                images, labels = images[:remaining], labels[:remaining]
             outputs = model(images)
             _validate_logits(outputs, (len(labels), 10))
             if labels.ndim != 1 or labels.dtype not in (torch.int32, torch.int64) or ((labels < 0) | (labels > 9)).any():
@@ -36,6 +41,8 @@ def evaluate_model(model_path="model.pth", test_loader=None, print_report=True):
             confusion += torch.bincount(labels.to(torch.int64) * 10 + predicted, minlength=100).reshape(10, 10)
             total += labels.size(0)
             correct += (predicted == labels).sum().item()
+            if max_samples is not None and total >= max_samples:
+                break
 
     if total == 0:
         raise ValueError("Evaluation dataset contains no samples")
@@ -53,10 +60,13 @@ def evaluate_model(model_path="model.pth", test_loader=None, print_report=True):
                      "recall": true_positive / support if support else None,
                      "f1": 2 * true_positive / (support + predicted_count) if support + predicted_count else None})
     supported = [row["recall"] for row in rows if row["support"]]
-    return {"accuracy": accuracy, "samples": total, "correct": correct, "confusion_matrix": confusion.tolist(),
+    summary = {"accuracy": accuracy, "samples": total, "correct": correct, "confusion_matrix": confusion.tolist(),
             "per_class": rows, "balanced_accuracy_percent": 100 * sum(supported) / len(supported),
             "macro_f1": sum(row["f1"] for row in rows if row["support"]) / len(supported),
             "weighted_f1": sum(row["f1"] * row["support"] for row in rows if row["support"]) / total}
+    if max_samples is not None:
+        summary.update(sample_limit=max_samples, limit_reached=total >= max_samples)
+    return summary
 
 def main(argv=None):
     import argparse
@@ -64,8 +74,11 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description="Evaluate digit accuracy and per-class diagnostics")
     parser.add_argument("--model", default="model.pth")
     parser.add_argument("--json", action="store_true")
+    parser.add_argument("--max-samples", type=int, help="Evaluate only the first N loader samples (1..1000000)")
     args = parser.parse_args(argv)
-    result = evaluate_model(args.model, print_report=not args.json)
+    if args.max_samples is not None and not 1 <= args.max_samples <= 1_000_000:
+        parser.error("--max-samples must be from 1 to 1000000")
+    result = evaluate_model(args.model, print_report=not args.json, **({"max_samples": args.max_samples} if args.max_samples is not None else {}))
     if args.json:
         print(json.dumps(result, allow_nan=False))
     return 0
