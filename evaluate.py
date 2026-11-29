@@ -50,10 +50,13 @@ def evaluate_model(model_path="model.pth", test_loader=None, print_report=True):
         true_positive = int(confusion[digit, digit])
         rows.append({"digit": digit, "support": support, "predicted_count": predicted_count,
                      "precision": true_positive / predicted_count if predicted_count else None,
-                     "recall": true_positive / support if support else None})
+                     "recall": true_positive / support if support else None,
+                     "f1": 2 * true_positive / (support + predicted_count) if support + predicted_count else None})
     supported = [row["recall"] for row in rows if row["support"]]
     return {"accuracy": accuracy, "samples": total, "correct": correct, "confusion_matrix": confusion.tolist(),
-            "per_class": rows, "balanced_accuracy_percent": 100 * sum(supported) / len(supported)}
+            "per_class": rows, "balanced_accuracy_percent": 100 * sum(supported) / len(supported),
+            "macro_f1": sum(row["f1"] for row in rows if row["support"]) / len(supported),
+            "weighted_f1": sum(row["f1"] * row["support"] for row in rows if row["support"]) / total}
 
 def main(argv=None):
     import argparse
