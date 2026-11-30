@@ -144,12 +144,35 @@ def predict_batch(image_paths, model_path="model.pth", top_k=3, invert=False, ba
     return list(iter_predictions(image_paths, model_path=model_path, top_k=top_k, invert=invert, batch_size=batch_size))
 
 
+def read_image_manifest(path):
+    import os
+    import stat
+    from pathlib import Path
+    descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
+    try:
+        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+            raise ValueError("Image manifest must be a regular file")
+        with os.fdopen(descriptor, "rb") as handle:
+            descriptor = None
+            raw = handle.read(1024 * 1024 + 1)
+    finally:
+        if descriptor is not None:
+            os.close(descriptor)
+    if len(raw) > 1024 * 1024:
+        raise ValueError("Image manifest exceeds 1 MiB")
+    paths = [line.strip() for line in raw.decode("utf-8-sig").splitlines() if line.strip()]
+    if not paths or len(paths) > 10000:
+        raise ValueError("Image manifest must contain 1–10000 paths")
+    parent = Path(path).resolve().parent
+    return [str((parent / item).resolve()) for item in paths]
+
+
 def main(argv=None):
     import argparse
     import json
 
     parser = argparse.ArgumentParser(description="Predict the digit shown in an image.")
-    parser.add_argument("image_path", help="Path to an image containing a handwritten digit")
+    parser.add_argument("image_path", nargs="?", help="Path to an image containing a handwritten digit")
     parser.add_argument("--model", default="model.pth", help="Path to the trained model weights")
     parser.add_argument("--top-k", type=int, default=3, help="Number of ranked candidates to return")
     parser.add_argument(
@@ -158,11 +181,30 @@ def main(argv=None):
         help="Invert light backgrounds with dark ink to match MNIST image polarity",
     )
     parser.add_argument("--json", action="store_true", help="Print only the structured digit prediction as JSON")
+    parser.add_argument("--images-file", help="Read a bounded UTF-8 image-path manifest and stream JSONL predictions")
+    parser.add_argument("--batch-size", type=int, help="Model batch size for manifest predictions")
     args = parser.parse_args(argv)
+    if (args.image_path is None) == (args.images_file is None):
+        parser.error("Provide an image path or --images-file, not both")
+    if args.batch_size is not None and args.images_file is None:
+        parser.error("--batch-size requires --images-file")
     try:
         _validate_top_k(args.top_k)
     except ValueError as exc:
         parser.error(str(exc))
+    if args.images_file is not None:
+        try:
+            batch_size = args.batch_size if args.batch_size is not None else DEFAULT_BATCH_SIZE
+            _validate_batch_size(batch_size)
+            paths = read_image_manifest(args.images_file)
+        except (OSError, UnicodeError, ValueError) as exc:
+            parser.error(str(exc))
+        try:
+            for path, result in zip(paths, iter_predictions(paths, model_path=args.model, top_k=args.top_k, invert=args.invert, batch_size=batch_size)):
+                print(json.dumps({"path": path, "prediction": result}, allow_nan=False))
+        except (OSError, ValueError, RuntimeError, EOFError, pickle.UnpicklingError, Image.DecompressionBombError) as exc:
+            parser.exit(1, f"Error predicting manifest: {exc}\n")
+        return 0
     try:
         result = predict(args.image_path, model_path=args.model, top_k=args.top_k, invert=args.invert, **({"print_report": False} if args.json else {}))
     except (OSError, ValueError, RuntimeError, EOFError, pickle.UnpicklingError, Image.DecompressionBombError) as exc:
