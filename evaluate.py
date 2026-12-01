@@ -23,6 +23,7 @@ def evaluate_model(model_path="model.pth", test_loader=None, print_report=True, 
         test_data = datasets.MNIST(root=".", train=False, transform=transform, download=True)
         test_loader = DataLoader(test_data, batch_size=64)
 
+    negative_log_likelihood = 0.0
     correct = 0
     total = 0
     confusion = torch.zeros((10, 10), dtype=torch.int64)
@@ -37,6 +38,8 @@ def evaluate_model(model_path="model.pth", test_loader=None, print_report=True, 
             _validate_logits(outputs, (len(labels), 10))
             if labels.ndim != 1 or labels.dtype not in (torch.int32, torch.int64) or ((labels < 0) | (labels > 9)).any():
                 raise ValueError("Evaluation labels must be digit indexes from 0 to 9")
+            loss = torch.nn.functional.cross_entropy(outputs.to(torch.float64), labels, reduction="sum")
+            negative_log_likelihood += float(loss)
             _, predicted = torch.max(outputs, 1)
             confusion += torch.bincount(labels.to(torch.int64) * 10 + predicted, minlength=100).reshape(10, 10)
             total += labels.size(0)
@@ -60,7 +63,7 @@ def evaluate_model(model_path="model.pth", test_loader=None, print_report=True, 
                      "recall": true_positive / support if support else None,
                      "f1": 2 * true_positive / (support + predicted_count) if support + predicted_count else None})
     supported = [row["recall"] for row in rows if row["support"]]
-    summary = {"accuracy": accuracy, "samples": total, "correct": correct, "confusion_matrix": confusion.tolist(),
+    summary = {"negative_log_likelihood": negative_log_likelihood / total, "accuracy": accuracy, "samples": total, "correct": correct, "confusion_matrix": confusion.tolist(),
             "per_class": rows, "balanced_accuracy_percent": 100 * sum(supported) / len(supported),
             "macro_f1": sum(row["f1"] for row in rows if row["support"]) / len(supported),
             "weighted_f1": sum(row["f1"] * row["support"] for row in rows if row["support"]) / total}
