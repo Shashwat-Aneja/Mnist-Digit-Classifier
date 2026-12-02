@@ -13,14 +13,16 @@ def validate_evaluation_batch(images, labels):
     return labels.to(torch.int64)
 
 
-def evaluate_model(model_path="model.pth", test_loader=None, print_report=True, max_samples=None):
+def evaluate_model(model_path="model.pth", test_loader=None, print_report=True, max_samples=None, allow_download=True):
+    if not isinstance(allow_download, bool):
+        raise ValueError("allow_download must be a boolean")
     if max_samples is not None and (isinstance(max_samples, bool) or not isinstance(max_samples, int) or not 1 <= max_samples <= 1_000_000):
         raise ValueError("max_samples must be an integer from 1 to 1000000")
     model = load_model(model_path)
     if test_loader is None:
         transform = transforms.Compose([transforms.ToTensor()])
     
-        test_data = datasets.MNIST(root=".", train=False, transform=transform, download=True)
+        test_data = datasets.MNIST(root=".", train=False, transform=transform, download=allow_download)
         test_loader = DataLoader(test_data, batch_size=64)
 
     negative_log_likelihood = 0.0
@@ -78,10 +80,11 @@ def main(argv=None):
     parser.add_argument("--model", default="model.pth")
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--max-samples", type=int, help="Evaluate only the first N loader samples (1..1000000)")
+    parser.add_argument("--no-download", action="store_true", help="Require an already cached MNIST dataset")
     args = parser.parse_args(argv)
     if args.max_samples is not None and not 1 <= args.max_samples <= 1_000_000:
         parser.error("--max-samples must be from 1 to 1000000")
-    result = evaluate_model(args.model, print_report=not args.json, **({"max_samples": args.max_samples} if args.max_samples is not None else {}))
+    result = evaluate_model(args.model, **({"allow_download": False} if args.no_download else {}), print_report=not args.json, **({"max_samples": args.max_samples} if args.max_samples is not None else {}))
     if args.json:
         print(json.dumps(result, allow_nan=False))
     return 0
