@@ -34,7 +34,9 @@ def validate_training_batch(images, labels):
     return labels.to(torch.int64)
 
 
-def _train_model(output_path="model.pth", epochs=5, train_loader=None, seed=None):
+def _train_model(output_path="model.pth", epochs=5, train_loader=None, seed=None, allow_download=True):
+    if not isinstance(allow_download, bool):
+        raise ValueError("allow_download must be a boolean")
     if not isinstance(epochs, int) or isinstance(epochs, bool) or epochs < 1:
         raise ValueError("epochs must be a positive integer")
     if seed is not None:
@@ -42,7 +44,7 @@ def _train_model(output_path="model.pth", epochs=5, train_loader=None, seed=None
             raise ValueError("seed must be an integer from 0 through 2**63 - 1")
         torch.manual_seed(seed)
     if train_loader is None:
-        data = datasets.MNIST(root=".", train=True, transform=transforms.ToTensor(), download=True)
+        data = datasets.MNIST(root=".", train=True, transform=transforms.ToTensor(), download=allow_download)
         train_loader = DataLoader(data, batch_size=64, shuffle=True)
     model = DigitClassifier()
     model.train()
@@ -77,14 +79,16 @@ def _train_model(output_path="model.pth", epochs=5, train_loader=None, seed=None
     return model
 
 
-def train_model(output_path="model.pth", epochs=5, train_loader=None, seed=None):
+def train_model(output_path="model.pth", epochs=5, train_loader=None, seed=None, allow_download=True):
+    if not isinstance(allow_download, bool):
+        raise ValueError("allow_download must be a boolean")
     if seed is None:
-        return _train_model(output_path, epochs, train_loader, seed)
+        return _train_model(output_path, epochs, train_loader, seed, **({"allow_download": False} if not allow_download else {}))
     if not isinstance(seed, int) or isinstance(seed, bool) or not 0 <= seed < 2**63:
         raise ValueError("seed must be an integer from 0 through 2**63 - 1")
     # This trainer uses CPU tensors; preserve the embedding application's CPU RNG.
     with torch.random.fork_rng(devices=[]):
-        return _train_model(output_path, epochs, train_loader, seed)
+        return _train_model(output_path, epochs, train_loader, seed, **({"allow_download": False} if not allow_download else {}))
 
 
 def main(argv=None):
@@ -92,8 +96,9 @@ def main(argv=None):
     parser.add_argument("--output", default="model.pth")
     parser.add_argument("--epochs", type=int, default=5)
     parser.add_argument("--seed", type=int, help="Seed PyTorch model initialization and data-loader randomness for reproducible local runs")
+    parser.add_argument("--no-download", action="store_true", help="Require an already cached MNIST dataset")
     args = parser.parse_args(argv)
-    train_model(args.output, args.epochs, **({"seed": args.seed} if args.seed is not None else {}))
+    train_model(args.output, args.epochs, **({"allow_download": False} if args.no_download else {}), **({"seed": args.seed} if args.seed is not None else {}))
 
 
 if __name__ == "__main__":
