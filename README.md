@@ -112,3 +112,5 @@ Digit evaluation now reports per-class F1 plus macro and support-weighted F1 as 
 Evaluation summaries include mean `negative_log_likelihood` in natural-log units over exactly the evaluated samples. Float64 log-softmax cross entropy avoids probability-underflow artifacts; variable batch sizes and sample limits are weighted by sample count. This measures classification confidence as well as correctness.
 
 Training and evaluation accept `--no-download` / `allow_download=False` to require an already cached MNIST dataset. The existing default still permits dataset download; injected loaders retain their existing behavior. Invalid policy values fail before model/dataset work. Tests use a fake dataset provider and do not download data.
+
+`--min-confidence P` / `min_confidence=P` adds an inclusive `accepted` flag and the requested threshold to single/batched predictions. Best-digit evidence and ranked candidates remain available even below threshold; human output also prints acceptance. Default output is unchanged. Thresholds must be finite in [0,1] and are checked before model work. Softmax confidence is not a calibrated accuracy guarantee.

@@ -1,5 +1,7 @@
 """Run inference for handwritten digit images using a saved MNIST model."""
 
+import math
+from numbers import Real
 import torch
 import pickle
 from itertools import islice
@@ -53,7 +55,12 @@ def _validate_top_k(top_k):
         raise ValueError(f"top_k must be an integer between 1 and {NUM_CLASSES}.")
 
 
-def _rank_predictions(probabilities, top_k):
+def _validate_min_confidence(value):
+    if value is not None and (isinstance(value, bool) or not isinstance(value, Real) or not math.isfinite(value) or not 0 <= value <= 1):
+        raise ValueError("min_confidence must be a finite number from 0 to 1.")
+
+
+def _rank_predictions(probabilities, top_k, min_confidence=None):
     count = min(top_k, probabilities.numel())
     digits = torch.argsort(probabilities, descending=True, stable=True)[:count]
     scores = probabilities[digits]
@@ -61,11 +68,14 @@ def _rank_predictions(probabilities, top_k):
         {"digit": int(digit), "confidence": float(score)}
         for digit, score in zip(digits.tolist(), scores.tolist())
     ]
-    return {
+    result = {
         "predicted_digit": candidates[0]["digit"],
         "confidence": candidates[0]["confidence"],
         "top_predictions": candidates,
     }
+    if min_confidence is not None:
+        result.update(min_confidence=float(min_confidence), accepted=result["confidence"] >= min_confidence)
+    return result
 
 
 def _validate_logits(output, expected_shape):
@@ -78,8 +88,9 @@ def _validate_logits(output, expected_shape):
         raise ValueError("Model returned non-finite logits.")
 
 
-def predict(image_path, model_path="model.pth", top_k=3, invert=False, print_report=True):
+def predict(image_path, model_path="model.pth", top_k=3, invert=False, print_report=True, min_confidence=None):
     """Return the predicted digit, confidence, and top-k candidate probabilities."""
+    _validate_min_confidence(min_confidence)
     _validate_top_k(top_k)
 
     model = load_model(model_path)
@@ -87,11 +98,13 @@ def predict(image_path, model_path="model.pth", top_k=3, invert=False, print_rep
     with torch.no_grad():
         output = model(tensor_image)
         _validate_logits(output, (1, 10))
-        result = _rank_predictions(torch.softmax(output, dim=1)[0], top_k)
+        result = _rank_predictions(torch.softmax(output, dim=1)[0], top_k, **({"min_confidence": min_confidence} if min_confidence is not None else {}))
 
     if print_report:
         print(f"Predicted Digit: {result['predicted_digit']}")
         print(f"Confidence: {result['confidence']:.3f}")
+        if min_confidence is not None:
+            print("Accepted:", result["accepted"])
         if len(result["top_predictions"]) > 1:
             alternatives = ", ".join(
                 f"{item['digit']} ({item['confidence']:.3f})"
@@ -117,10 +130,12 @@ def iter_predictions(
     top_k=3,
     invert=False,
     batch_size=DEFAULT_BATCH_SIZE,
+    min_confidence=None,
 ):
     """Yield predictions in bounded chunks without retaining all results."""
     if isinstance(image_paths, (str, bytes)):
         raise ValueError("image_paths must be an iterable of image paths, not a single string.")
+    _validate_min_confidence(min_confidence)
     _validate_top_k(top_k)
     _validate_batch_size(batch_size)
     iterator = iter(image_paths)
@@ -134,14 +149,14 @@ def iter_predictions(
             output = model(batch)
             _validate_logits(output, (len(chunk_paths), NUM_CLASSES))
             probabilities = torch.softmax(output, dim=1)
-            chunk_results = [_rank_predictions(row, top_k) for row in probabilities]
+            chunk_results = [_rank_predictions(row, top_k, **({"min_confidence": min_confidence} if min_confidence is not None else {})) for row in probabilities]
         yield from chunk_results
         chunk_paths = list(islice(iterator, batch_size))
 
 
-def predict_batch(image_paths, model_path="model.pth", top_k=3, invert=False, batch_size=DEFAULT_BATCH_SIZE):
+def predict_batch(image_paths, model_path="model.pth", top_k=3, invert=False, batch_size=DEFAULT_BATCH_SIZE, min_confidence=None):
     """Return all predictions; use iter_predictions for streaming consumption."""
-    return list(iter_predictions(image_paths, model_path=model_path, top_k=top_k, invert=invert, batch_size=batch_size))
+    return list(iter_predictions(image_paths, **({"min_confidence": min_confidence} if min_confidence is not None else {}), model_path=model_path, top_k=top_k, invert=invert, batch_size=batch_size))
 
 
 def read_image_manifest(path):
@@ -183,6 +198,7 @@ def main(argv=None):
     parser.add_argument("--json", action="store_true", help="Print only the structured digit prediction as JSON")
     parser.add_argument("--images-file", help="Read a bounded UTF-8 image-path manifest and stream JSONL predictions")
     parser.add_argument("--batch-size", type=int, help="Model batch size for manifest predictions")
+    parser.add_argument("--min-confidence", type=float, help="Tag predictions meeting this inclusive softmax-confidence threshold (0..1)")
     args = parser.parse_args(argv)
     if (args.image_path is None) == (args.images_file is None):
         parser.error("Provide an image path or --images-file, not both")
@@ -190,6 +206,7 @@ def main(argv=None):
         parser.error("--batch-size requires --images-file")
     try:
         _validate_top_k(args.top_k)
+        _validate_min_confidence(args.min_confidence)
     except ValueError as exc:
         parser.error(str(exc))
     if args.images_file is not None:
@@ -200,13 +217,13 @@ def main(argv=None):
         except (OSError, UnicodeError, ValueError) as exc:
             parser.error(str(exc))
         try:
-            for path, result in zip(paths, iter_predictions(paths, model_path=args.model, top_k=args.top_k, invert=args.invert, batch_size=batch_size)):
+            for path, result in zip(paths, iter_predictions(paths, **({"min_confidence": args.min_confidence} if args.min_confidence is not None else {}), model_path=args.model, top_k=args.top_k, invert=args.invert, batch_size=batch_size)):
                 print(json.dumps({"path": path, "prediction": result}, allow_nan=False))
         except (OSError, ValueError, RuntimeError, EOFError, pickle.UnpicklingError, Image.DecompressionBombError) as exc:
             parser.exit(1, f"Error predicting manifest: {exc}\n")
         return 0
     try:
-        result = predict(args.image_path, model_path=args.model, top_k=args.top_k, invert=args.invert, **({"print_report": False} if args.json else {}))
+        result = predict(args.image_path, **({"min_confidence": args.min_confidence} if args.min_confidence is not None else {}), model_path=args.model, top_k=args.top_k, invert=args.invert, **({"print_report": False} if args.json else {}))
     except (OSError, ValueError, RuntimeError, EOFError, pickle.UnpicklingError, Image.DecompressionBombError) as exc:
         parser.exit(1, f"Error predicting digit: {exc}\n")
     if args.json:
