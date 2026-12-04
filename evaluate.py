@@ -3,7 +3,7 @@ import torch
 from torchvision import datasets, transforms
 from torch.utils.data import DataLoader
 from model import load_model
-from predict import _validate_logits
+from predict import _validate_logits, _validate_top_k
 
 def validate_evaluation_batch(images, labels):
     if not torch.is_tensor(images) or images.dtype != torch.float32 or images.ndim not in (3, 4) or tuple(images.shape[1:]) not in ((28, 28), (1, 28, 28)) or not torch.isfinite(images).all():
@@ -13,7 +13,9 @@ def validate_evaluation_batch(images, labels):
     return labels.to(torch.int64)
 
 
-def evaluate_model(model_path="model.pth", test_loader=None, print_report=True, max_samples=None, allow_download=True):
+def evaluate_model(model_path="model.pth", test_loader=None, print_report=True, max_samples=None, allow_download=True, top_k=None):
+    if top_k is not None:
+        _validate_top_k(top_k)
     if not isinstance(allow_download, bool):
         raise ValueError("allow_download must be a boolean")
     if max_samples is not None and (isinstance(max_samples, bool) or not isinstance(max_samples, int) or not 1 <= max_samples <= 1_000_000):
@@ -25,6 +27,7 @@ def evaluate_model(model_path="model.pth", test_loader=None, print_report=True, 
         test_data = datasets.MNIST(root=".", train=False, transform=transform, download=allow_download)
         test_loader = DataLoader(test_data, batch_size=64)
 
+    top_k_correct = 0
     negative_log_likelihood = 0.0
     correct = 0
     total = 0
@@ -43,6 +46,9 @@ def evaluate_model(model_path="model.pth", test_loader=None, print_report=True, 
             loss = torch.nn.functional.cross_entropy(outputs.to(torch.float64), labels, reduction="sum")
             negative_log_likelihood += float(loss)
             _, predicted = torch.max(outputs, 1)
+            if top_k is not None:
+                ranked = torch.argsort(outputs, dim=1, descending=True, stable=True)[:, :top_k]
+                top_k_correct += int((ranked == labels[:, None]).any(dim=1).sum())
             confusion += torch.bincount(labels.to(torch.int64) * 10 + predicted, minlength=100).reshape(10, 10)
             total += labels.size(0)
             correct += (predicted == labels).sum().item()
@@ -69,6 +75,10 @@ def evaluate_model(model_path="model.pth", test_loader=None, print_report=True, 
             "per_class": rows, "balanced_accuracy_percent": 100 * sum(supported) / len(supported),
             "macro_f1": sum(row["f1"] for row in rows if row["support"]) / len(supported),
             "weighted_f1": sum(row["f1"] * row["support"] for row in rows if row["support"]) / total}
+    if top_k is not None:
+        summary.update(top_k=top_k, top_k_correct=top_k_correct, top_k_accuracy=100 * top_k_correct / total)
+        if print_report:
+            print(f"Top-{top_k} Accuracy: {summary['top_k_accuracy']:.2f}%")
     if max_samples is not None:
         summary.update(sample_limit=max_samples, limit_reached=total >= max_samples)
     return summary
@@ -81,10 +91,16 @@ def main(argv=None):
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--max-samples", type=int, help="Evaluate only the first N loader samples (1..1000000)")
     parser.add_argument("--no-download", action="store_true", help="Require an already cached MNIST dataset")
+    parser.add_argument("--top-k", type=int, help="Include sample-weighted top-k accuracy (1..10) with stable digit tie ordering")
     args = parser.parse_args(argv)
+    if args.top_k is not None:
+        try:
+            _validate_top_k(args.top_k)
+        except ValueError as exc:
+            parser.error(str(exc))
     if args.max_samples is not None and not 1 <= args.max_samples <= 1_000_000:
         parser.error("--max-samples must be from 1 to 1000000")
-    result = evaluate_model(args.model, **({"allow_download": False} if args.no_download else {}), print_report=not args.json, **({"max_samples": args.max_samples} if args.max_samples is not None else {}))
+    result = evaluate_model(args.model, **({"top_k": args.top_k} if args.top_k is not None else {}), **({"allow_download": False} if args.no_download else {}), print_report=not args.json, **({"max_samples": args.max_samples} if args.max_samples is not None else {}))
     if args.json:
         print(json.dumps(result, allow_nan=False))
     return 0
