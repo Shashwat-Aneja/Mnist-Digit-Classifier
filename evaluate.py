@@ -13,7 +13,9 @@ def validate_evaluation_batch(images, labels):
     return labels.to(torch.int64)
 
 
-def evaluate_model(model_path="model.pth", test_loader=None, print_report=True, max_samples=None, allow_download=True, top_k=None):
+def evaluate_model(model_path="model.pth", test_loader=None, print_report=True, max_samples=None, allow_download=True, top_k=None, probability_metrics=False):
+    if not isinstance(probability_metrics, bool):
+        raise ValueError("probability_metrics must be a boolean")
     if top_k is not None:
         _validate_top_k(top_k)
     if not isinstance(allow_download, bool):
@@ -27,6 +29,7 @@ def evaluate_model(model_path="model.pth", test_loader=None, print_report=True, 
         test_data = datasets.MNIST(root=".", train=False, transform=transform, download=allow_download)
         test_loader = DataLoader(test_data, batch_size=64)
 
+    brier_sum = 0.0
     top_k_correct = 0
     negative_log_likelihood = 0.0
     correct = 0
@@ -45,6 +48,10 @@ def evaluate_model(model_path="model.pth", test_loader=None, print_report=True, 
                 raise ValueError("Evaluation labels must be digit indexes from 0 to 9")
             loss = torch.nn.functional.cross_entropy(outputs.to(torch.float64), labels, reduction="sum")
             negative_log_likelihood += float(loss)
+            if probability_metrics:
+                probabilities = torch.softmax(outputs.to(torch.float64), dim=1)
+                targets = torch.nn.functional.one_hot(labels, num_classes=10).to(torch.float64)
+                brier_sum += float(((probabilities - targets) ** 2).sum())
             _, predicted = torch.max(outputs, 1)
             if top_k is not None:
                 ranked = torch.argsort(outputs, dim=1, descending=True, stable=True)[:, :top_k]
@@ -79,6 +86,10 @@ def evaluate_model(model_path="model.pth", test_loader=None, print_report=True, 
         summary.update(top_k=top_k, top_k_correct=top_k_correct, top_k_accuracy=100 * top_k_correct / total)
         if print_report:
             print(f"Top-{top_k} Accuracy: {summary['top_k_accuracy']:.2f}%")
+    if probability_metrics:
+        summary["brier_score"] = brier_sum / total
+        if print_report:
+            print(f"Brier Score: {summary['brier_score']:.6f}")
     if max_samples is not None:
         summary.update(sample_limit=max_samples, limit_reached=total >= max_samples)
     return summary
@@ -92,6 +103,7 @@ def main(argv=None):
     parser.add_argument("--max-samples", type=int, help="Evaluate only the first N loader samples (1..1000000)")
     parser.add_argument("--no-download", action="store_true", help="Require an already cached MNIST dataset")
     parser.add_argument("--top-k", type=int, help="Include sample-weighted top-k accuracy (1..10) with stable digit tie ordering")
+    parser.add_argument("--probability-metrics", action="store_true", help="Include sample-weighted multiclass Brier score (sum over 10 classes, range 0..2)")
     args = parser.parse_args(argv)
     if args.top_k is not None:
         try:
@@ -100,7 +112,7 @@ def main(argv=None):
             parser.error(str(exc))
     if args.max_samples is not None and not 1 <= args.max_samples <= 1_000_000:
         parser.error("--max-samples must be from 1 to 1000000")
-    result = evaluate_model(args.model, **({"top_k": args.top_k} if args.top_k is not None else {}), **({"allow_download": False} if args.no_download else {}), print_report=not args.json, **({"max_samples": args.max_samples} if args.max_samples is not None else {}))
+    result = evaluate_model(args.model, **({"probability_metrics": True} if args.probability_metrics else {}), **({"top_k": args.top_k} if args.top_k is not None else {}), **({"allow_download": False} if args.no_download else {}), print_report=not args.json, **({"max_samples": args.max_samples} if args.max_samples is not None else {}))
     if args.json:
         print(json.dumps(result, allow_nan=False))
     return 0
