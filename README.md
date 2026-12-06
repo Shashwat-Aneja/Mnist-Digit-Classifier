@@ -116,3 +116,5 @@ Training and evaluation accept `--no-download` / `allow_download=False` to requi
 `--min-confidence P` / `min_confidence=P` adds an inclusive `accepted` flag and the requested threshold to single/batched predictions. Best-digit evidence and ranked candidates remain available even below threshold; human output also prints acceptance. Default output is unchanged. Thresholds must be finite in [0,1] and are checked before model work. Softmax confidence is not a calibrated accuracy guarantee.
 
 Evaluation `--top-k K` / `top_k=K` adds top-k accuracy and correct counts for 1..10 candidates over exactly the evaluated samples, including sample-limit truncation and unequal batches. Tied logits use stable digit-index ordering. Existing top-1/confusion metrics remain present; default output stays unchanged.
+
+Evaluation `--probability-metrics` / `probability_metrics=True` adds a sample-weighted multiclass Brier score (sum of squared probability errors over ten classes, range 0..2). It uses exactly the evaluated/truncated samples. Default metrics remain unchanged; this is a diagnostic, not a guarantee of calibrated probabilities.
