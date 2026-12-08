@@ -13,7 +13,9 @@ def validate_evaluation_batch(images, labels):
     return labels.to(torch.int64)
 
 
-def evaluate_model(model_path="model.pth", test_loader=None, print_report=True, max_samples=None, allow_download=True, top_k=None, probability_metrics=False):
+def evaluate_model(model_path="model.pth", test_loader=None, print_report=True, max_samples=None, allow_download=True, top_k=None, probability_metrics=False, calibration_bins=None):
+    if calibration_bins is not None and (isinstance(calibration_bins, bool) or not isinstance(calibration_bins, int) or not 1 <= calibration_bins <= 100):
+        raise ValueError("calibration_bins must be an integer from 1 to 100")
     if not isinstance(probability_metrics, bool):
         raise ValueError("probability_metrics must be a boolean")
     if top_k is not None:
@@ -29,6 +31,7 @@ def evaluate_model(model_path="model.pth", test_loader=None, print_report=True, 
         test_data = datasets.MNIST(root=".", train=False, transform=transform, download=allow_download)
         test_loader = DataLoader(test_data, batch_size=64)
 
+    calibration = [[0, 0.0, 0] for _ in range(calibration_bins or 0)]
     brier_sum = 0.0
     top_k_correct = 0
     negative_log_likelihood = 0.0
@@ -53,6 +56,13 @@ def evaluate_model(model_path="model.pth", test_loader=None, print_report=True, 
                 targets = torch.nn.functional.one_hot(labels, num_classes=10).to(torch.float64)
                 brier_sum += float(((probabilities - targets) ** 2).sum())
             _, predicted = torch.max(outputs, 1)
+            if calibration_bins is not None:
+                confidence = torch.softmax(outputs.to(torch.float64), dim=1).max(dim=1).values
+                for score, prediction, label in zip(confidence.tolist(), predicted.tolist(), labels.tolist()):
+                    bucket = min(int(score * calibration_bins), calibration_bins - 1)
+                    calibration[bucket][0] += 1
+                    calibration[bucket][1] += score
+                    calibration[bucket][2] += int(prediction == label)
             if top_k is not None:
                 ranked = torch.argsort(outputs, dim=1, descending=True, stable=True)[:, :top_k]
                 top_k_correct += int((ranked == labels[:, None]).any(dim=1).sum())
@@ -86,6 +96,22 @@ def evaluate_model(model_path="model.pth", test_loader=None, print_report=True, 
         summary.update(top_k=top_k, top_k_correct=top_k_correct, top_k_accuracy=100 * top_k_correct / total)
         if print_report:
             print(f"Top-{top_k} Accuracy: {summary['top_k_accuracy']:.2f}%")
+    if calibration_bins is not None:
+        rows = [{"lower": i / calibration_bins, "upper": (i + 1) / calibration_bins, "count": count,
+                 "mean_confidence": confidence / count if count else None,
+                 "accuracy": correct / count if count else None}
+                for i, (count, confidence, correct) in enumerate(calibration)]
+        summary["calibration_bins"] = rows
+        summary["expected_calibration_error"] = sum(abs(correct - confidence) for count, confidence, correct in calibration) / total
+        if print_report:
+            print(f"Expected Calibration Error: {summary['expected_calibration_error']:.6f}")
+            print("Confidence bin | Samples | Accuracy | Mean confidence")
+            for index, row in enumerate(rows):
+                closing = "]" if index == calibration_bins - 1 else ")"
+                label = f"[{row['lower']:.3f}, {row['upper']:.3f}{closing}"
+                accuracy_text = f"{row['accuracy']:.6f}" if row['accuracy'] is not None else "N/A"
+                confidence_text = f"{row['mean_confidence']:.6f}" if row['mean_confidence'] is not None else "N/A"
+                print(f"{label} | {row['count']} | {accuracy_text} | {confidence_text}")
     if probability_metrics:
         summary["brier_score"] = brier_sum / total
         if print_report:
@@ -104,7 +130,10 @@ def main(argv=None):
     parser.add_argument("--no-download", action="store_true", help="Require an already cached MNIST dataset")
     parser.add_argument("--top-k", type=int, help="Include sample-weighted top-k accuracy (1..10) with stable digit tie ordering")
     parser.add_argument("--probability-metrics", action="store_true", help="Include sample-weighted multiclass Brier score (sum over 10 classes, range 0..2)")
+    parser.add_argument("--calibration-bins", type=int, help="Include 1..100 equal-width confidence bins and sample-weighted ECE (fractions, not percentages)")
     args = parser.parse_args(argv)
+    if args.calibration_bins is not None and not 1 <= args.calibration_bins <= 100:
+        parser.error("--calibration-bins must be from 1 to 100")
     if args.top_k is not None:
         try:
             _validate_top_k(args.top_k)
@@ -112,7 +141,7 @@ def main(argv=None):
             parser.error(str(exc))
     if args.max_samples is not None and not 1 <= args.max_samples <= 1_000_000:
         parser.error("--max-samples must be from 1 to 1000000")
-    result = evaluate_model(args.model, **({"probability_metrics": True} if args.probability_metrics else {}), **({"top_k": args.top_k} if args.top_k is not None else {}), **({"allow_download": False} if args.no_download else {}), print_report=not args.json, **({"max_samples": args.max_samples} if args.max_samples is not None else {}))
+    result = evaluate_model(args.model, **({"calibration_bins": args.calibration_bins} if args.calibration_bins is not None else {}), **({"probability_metrics": True} if args.probability_metrics else {}), **({"top_k": args.top_k} if args.top_k is not None else {}), **({"allow_download": False} if args.no_download else {}), print_report=not args.json, **({"max_samples": args.max_samples} if args.max_samples is not None else {}))
     if args.json:
         print(json.dumps(result, allow_nan=False))
     return 0

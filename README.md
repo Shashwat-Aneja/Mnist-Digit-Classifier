@@ -118,3 +118,5 @@ Training and evaluation accept `--no-download` / `allow_download=False` to requi
 Evaluation `--top-k K` / `top_k=K` adds top-k accuracy and correct counts for 1..10 candidates over exactly the evaluated samples, including sample-limit truncation and unequal batches. Tied logits use stable digit-index ordering. Existing top-1/confusion metrics remain present; default output stays unchanged.
 
 Evaluation `--probability-metrics` / `probability_metrics=True` adds a sample-weighted multiclass Brier score (sum of squared probability errors over ten classes, range 0..2). It uses exactly the evaluated/truncated samples. Default metrics remain unchanged; this is a diagnostic, not a guarantee of calibrated probabilities.
+
+Evaluation --calibration-bins N / calibration_bins=N adds 1..100 equal-width confidence bins and sample-weighted expected calibration error. Bin accuracy/confidence and ECE are fractions, not percentages. Empty bins report null means; confidence 1 belongs to the last bin. Uses exactly evaluated/truncated samples. This is a dataset/bin-dependent diagnostic, not a calibration guarantee; default output is unchanged.
